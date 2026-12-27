@@ -8,6 +8,8 @@ WORKDIR /srv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-cache
 COPY app ./app
+COPY alembic.ini ./
+COPY migrations ./migrations
 
 FROM base AS test
 RUN uv sync --locked --no-cache
@@ -15,7 +17,8 @@ COPY tests ./tests
 CMD ["pytest", "-p", "no:cacheprovider"]
 
 FROM base AS runtime
-RUN useradd --system --no-create-home app
+# 名前付きボリュームは、最初に使うときにこのディレクトリの所有者を引き継ぐ
+RUN useradd --system --no-create-home app && install -d -o app -g app /data
 USER app
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

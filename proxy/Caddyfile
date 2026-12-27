@@ -7,16 +7,26 @@
 }
 
 :80 {
-	request_body {
-		max_size {$PROXY_MAX_BODY_SIZE}
+	@files path /v1/files
+	handle @files {
+		request_body {
+			max_size {$PROXY_MAX_FILE_BODY_SIZE}
+		}
+		reverse_proxy api:8000
 	}
 
 	@api path /v1/* /healthz
 	handle @api {
+		request_body {
+			max_size {$PROXY_MAX_BODY_SIZE}
+		}
 		reverse_proxy api:8000
 	}
 
 	handle {
+		request_body {
+			max_size {$PROXY_MAX_BODY_SIZE}
+		}
 		reverse_proxy web:3000
 	}
 }

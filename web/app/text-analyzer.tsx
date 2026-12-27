@@ -1,27 +1,8 @@
 "use client";
 
 import { type FormEvent, useState } from "react";
-import { type Token, TokenTable } from "./token-table";
-
-async function tokenize(text: string): Promise<Token[]> {
-  let response: Response;
-  try {
-    response = await fetch("/v1/tokenize", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-    });
-  } catch {
-    throw new Error("サーバーに接続できませんでした。");
-  }
-  if (response.status === 413) {
-    throw new Error("テキストが長すぎます。短くしてからもう一度試してください。");
-  }
-  if (!response.ok) {
-    throw new Error(`解析できませんでした（エラー ${response.status}）。`);
-  }
-  return (await response.json()).tokens;
-}
+import { type Token, errorMessage, tokenize } from "./api";
+import { TokenTable } from "./token-table";
 
 export function TextAnalyzer() {
   const [text, setText] = useState("");
@@ -37,7 +18,7 @@ export function TextAnalyzer() {
     try {
       setTokens(await tokenize(text));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "解析できませんでした。");
+      setError(errorMessage(e));
     } finally {
       setLoading(false);
     }
@@ -45,6 +26,7 @@ export function TextAnalyzer() {
 
   return (
     <section>
+      <h2>テキスト入力</h2>
       <form onSubmit={handleSubmit}>
         <label htmlFor="text">解析するテキスト</label>
         <textarea
