@@ -1,5 +1,7 @@
 *
 !app
+!migrations
+!alembic.ini
 !tests
 !pyproject.toml
 !uv.lock

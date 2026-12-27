@@ -1,0 +1,130 @@
+name: ja-text-analyzer
+
+x-backend: &backend
+  build: ./backend
+  image: ja-text-analyzer-backend
+  environment: &backend-environment
+    MYSQL_DATABASE: ${MYSQL_DATABASE:?.env.exampleを.envにコピーしてください}
+    MYSQL_USER: ${MYSQL_USER:?.env.exampleを.envにコピーしてください}
+    MYSQL_PASSWORD: ${MYSQL_PASSWORD:?.env.exampleを.envにコピーしてください}
+    MAX_TEXT_BYTES: ${MAX_TEXT_BYTES:-102400}
+    MAX_FILE_BYTES: ${MAX_FILE_BYTES:-52428800}
+
+services:
+  proxy:
+    restart: unless-stopped
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # 認証がないため、手元のマシンからだけ接続できるようにする
+    ports:
+      - "127.0.0.1:8080:80"
+    environment:
+      PROXY_MAX_BODY_SIZE: ${PROXY_MAX_BODY_SIZE:-1MB}
+      PROXY_MAX_FILE_BODY_SIZE: ${PROXY_MAX_FILE_BODY_SIZE:-53MB}
+    volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      web:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    healthcheck:
+      # Caddyの管理API。コンテナの中からだけ接続できる
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+      start_interval: 1s
+
+  web:
+    restart: unless-stopped
+    build: ./web
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+      start_interval: 1s
+
+  api:
+    restart: unless-stopped
+    <<: *backend
+    volumes:
+      - files:/data
+    depends_on: &backend-depends-on
+      db:
+        condition: service_healthy
+      queue:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+      start_interval: 1s
+
+  worker:
+    restart: unless-stopped
+    <<: *backend
+    command: ["celery", "-A", "app.worker", "worker", "--loglevel=INFO", "--concurrency=${WORKER_CONCURRENCY:-2}"]
+    mem_limit: ${WORKER_MEMORY_LIMIT:-2g}
+    # スワップを使わせず、上限をそのまま効かせる
+    memswap_limit: ${WORKER_MEMORY_LIMIT:-2g}
+    volumes:
+      - files:/data
+    depends_on: *backend-depends-on
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker inspect ping -d celery@$$HOSTNAME"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    restart: unless-stopped
+    image: mysql:8.4.13@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+    command: ["--character-set-server=utf8mb4"]
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?.env.exampleを.envにコピーしてください}
+      MYSQL_USER: ${MYSQL_USER:?.env.exampleを.envにコピーしてください}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?.env.exampleを.envにコピーしてください}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?.env.exampleを.envにコピーしてください}
+    volumes:
+      - db:/var/lib/mysql
+    healthcheck:
+      # 初期化中の仮のサーバーはTCPを受け付けないので、127.0.0.1を指定して区別する
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u $$MYSQL_USER $$MYSQL_DATABASE -e 'SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+      start_interval: 2s
+
+  queue:
+    restart: unless-stopped
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
+    # ジョブの正はDBにあり、workerが接続し直すたびに入れ直すので、ディスクには保存しない
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+      start_interval: 1s
+
+volumes:
+  db:
+  files:

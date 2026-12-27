@@ -1,18 +1,18 @@
 import logging
-import os
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictStr, field_validator
 
+from app.config import MAX_TEXT_BYTES
+from app.files_api import router as files_router
 from app.tokenizer import tokenize
-
-MAX_TEXT_BYTES = int(os.environ.get("MAX_TEXT_BYTES", 100 * 1024))
 
 logger = logging.getLogger("uvicorn.error")
 
 app = FastAPI(title="MeCab 形態素解析サービス")
+app.include_router(files_router)
 
 
 class TokenizeRequest(BaseModel):
