@@ -1,0 +1,22 @@
+{
+	auto_https off
+	# ヘルスチェックのたびに出る管理APIのログを止める
+	log {
+		exclude admin.api
+	}
+}
+
+:80 {
+	request_body {
+		max_size {$PROXY_MAX_BODY_SIZE}
+	}
+
+	@api path /v1/* /healthz
+	handle @api {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}
