@@ -1,5 +1,8 @@
 import type { ResultRow, Token } from "./api";
 
+// 長い行で表が大きくなりすぎ、ブラウザーが固まるのを防ぐ。
+const TOKENS_PER_ROW = 100;
+
 function TokenCells({ token }: { token: Token }) {
   return (
     <>
@@ -55,27 +58,35 @@ export function ResultTable({ rows }: { rows: ResultRow[] }) {
             <TokenHeaders />
           </tr>
         </thead>
-        {rows.map(({ row, tokens }) => (
-          <tbody key={row}>
-            {tokens.length === 0 ? (
-              <tr>
-                <th scope="rowgroup">{row}</th>
-                <td colSpan={5}>（語なし）</td>
-              </tr>
-            ) : (
-              tokens.map((token, index) => (
+        {rows.map(({ row, tokens }) => {
+          const shown = tokens.slice(0, TOKENS_PER_ROW);
+          const hidden = tokens.length - shown.length;
+          return (
+            <tbody key={row}>
+              {tokens.length === 0 && (
+                <tr>
+                  <th scope="rowgroup">{row}</th>
+                  <td colSpan={5}>（語なし）</td>
+                </tr>
+              )}
+              {shown.map((token, index) => (
                 <tr key={index}>
                   {index === 0 && (
-                    <th scope="rowgroup" rowSpan={tokens.length}>
+                    <th scope="rowgroup" rowSpan={shown.length + (hidden > 0 ? 1 : 0)}>
                       {row}
                     </th>
                   )}
                   <TokenCells token={token} />
                 </tr>
-              ))
-            )}
-          </tbody>
-        ))}
+              ))}
+              {hidden > 0 && (
+                <tr>
+                  <td colSpan={5}>ほか{hidden}語（ダウンロードした結果で確認できます）</td>
+                </tr>
+              )}
+            </tbody>
+          );
+        })}
       </table>
     </div>
   );

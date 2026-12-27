@@ -132,6 +132,18 @@ def test_preview_of_undecodable_file():
     assert preview(register(b"\xff\xff\xff\x81", "a.txt"))["rows"]
 
 
+@pytest.mark.parametrize(
+    ("content", "filename"),
+    [('id,comment\n1,"' + "あ\n" * 200_000, "a.csv"), ("あ" * 300_000, "a.txt"), ("い" + "\n" * 300_000, "b.txt")],
+)
+def test_preview_reads_only_head(content, filename):
+    file_id = register(content, filename)
+    response = client.get(f"/v1/files/{file_id}/preview")
+    assert len(response.content) < 600_000
+    assert response.json()["rows"]
+    assert "\ufffd" not in response.text
+
+
 # ジョブ
 
 
@@ -258,13 +270,11 @@ def test_finished_job_is_not_run_again():
     assert path.stat().st_mtime_ns == before
 
 
-def test_duplicate_run_does_not_break_result(monkeypatch, tmp_path):
+def test_duplicate_run_waits_for_running_job(monkeypatch, tmp_path):
     job_id = create_job(register("猫\n犬", "a.txt")).json()["job_id"]
-    nested = []
 
     def tokenize_with_duplicate(text):
-        if not nested:
-            nested.append(True)
+        with pytest.raises(jobs.JobBusy):
             jobs.run_job(job_id)
         return tokenize(text)
 
@@ -274,19 +284,35 @@ def test_duplicate_run_does_not_break_result(monkeypatch, tmp_path):
     assert len(list(tmp_path.glob("results/*"))) == 1
 
 
-def test_interrupted_job_can_be_resumed_but_not_forever(monkeypatch, tmp_path):
-    class Killed(BaseException):
-        pass
+class Killed(BaseException):
+    pass
 
+
+def interrupt(job_id, monkeypatch):
     def killed(_):
         raise Killed
 
-    job_id = create_job(register("猫", "a.txt")).json()["job_id"]
-    monkeypatch.setattr(jobs, "tokenize", killed)
-    for _ in range(jobs.MAX_ATTEMPTS):
-        assert jobs.unfinished_job_ids() == [job_id]
+    with monkeypatch.context() as m:
+        m.setattr(jobs, "tokenize", killed)
         with pytest.raises(Killed):
             jobs.run_job(job_id)
+
+
+def test_job_survives_any_number_of_restarts(monkeypatch, tmp_path):
+    job_id = create_job(register("猫", "a.txt")).json()["job_id"]
+    for _ in range(jobs.MAX_CRASHES + 2):
+        interrupt(job_id, monkeypatch)
+        assert jobs.unfinished_job_ids() == [job_id]
+    jobs.run_job(job_id)
+    assert result(client.get(f"/v1/jobs/{job_id}").json()) == ["猫"]
+    assert len(list(tmp_path.glob("results/*"))) == 1
+
+
+def test_job_that_keeps_crashing_worker_fails(monkeypatch, tmp_path):
+    job_id = create_job(register("猫", "a.txt")).json()["job_id"]
+    for _ in range(jobs.MAX_CRASHES):
+        interrupt(job_id, monkeypatch)
+        jobs.record_crash(job_id)
     jobs.run_job(job_id)
     assert client.get(f"/v1/jobs/{job_id}").json()["status"] == "failed"
     assert jobs.unfinished_job_ids() == []

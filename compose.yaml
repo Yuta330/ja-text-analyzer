@@ -12,6 +12,7 @@ x-backend: &backend
 
 services:
   proxy:
+    restart: unless-stopped
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     # 認証がないため、手元のマシンからだけ接続できるようにする
     ports:
@@ -36,6 +37,7 @@ services:
       start_interval: 1s
 
   web:
+    restart: unless-stopped
     build: ./web
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
@@ -46,6 +48,7 @@ services:
       start_interval: 1s
 
   api:
+    restart: unless-stopped
     <<: *backend
     volumes:
       - files:/data
@@ -65,6 +68,7 @@ services:
       start_interval: 1s
 
   worker:
+    restart: unless-stopped
     <<: *backend
     command: ["celery", "-A", "app.worker", "worker", "--loglevel=INFO", "--concurrency=${WORKER_CONCURRENCY:-2}"]
     mem_limit: ${WORKER_MEMORY_LIMIT:-2g}
@@ -89,6 +93,7 @@ services:
         condition: service_healthy
 
   db:
+    restart: unless-stopped
     image: mysql:8.4.13@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
     command: ["--character-set-server=utf8mb4"]
     environment:
@@ -108,8 +113,9 @@ services:
       start_interval: 2s
 
   queue:
+    restart: unless-stopped
     image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
-    # ジョブの正はDBにあり、workerの起動時に入れ直すので、ディスクには保存しない
+    # ジョブの正はDBにあり、workerが接続し直すたびに入れ直すので、ディスクには保存しない
     command: ["valkey-server", "--save", "", "--appendonly", "no"]
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]

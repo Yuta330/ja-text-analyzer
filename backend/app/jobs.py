@@ -4,9 +4,11 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 
 from app.db import Job, Session
@@ -14,11 +16,32 @@ from app.readers import InputError, iter_texts
 from app.storage import result_path, upload_path
 from app.tokenizer import tokenize
 
-# workerが落ちるたびに同じジョブを実行し続けないための上限。
-MAX_ATTEMPTS = 3
+# 解析するたびにworkerの子プロセスが落ちるジョブを、実行し続けないための上限。
+MAX_CRASHES = 3
 PROGRESS_INTERVAL = 1.0
 
 logger = logging.getLogger(__name__)
+
+
+class JobBusy(Exception):
+    """同じジョブを、別のプロセスが実行している。"""
+
+
+@contextmanager
+def _exclusive(job_id: str) -> Iterator[None]:
+    """同じジョブを同時に実行しないためのロック。プロセスが落ちると、MySQLが接続の切断を検知して外す。"""
+    with Session().get_bind().connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        if connection.scalar(select(func.get_lock(job_id, 0))) != 1:
+            raise JobBusy
+        try:
+            yield
+        finally:
+            connection.scalar(select(func.release_lock(job_id)))
+
+
+def record_crash(job_id: str) -> None:
+    with Session.begin() as session:
+        session.execute(update(Job).where(Job.id == job_id).values(crashes=Job.crashes + 1))
 
 
 def unfinished_job_ids() -> list[str]:
@@ -28,7 +51,7 @@ def unfinished_job_ids() -> list[str]:
 
 
 def _update_running(job_id: str, **values) -> None:
-    # 重複した実行が、先に終わった方の状態を上書きしないようにする。
+    # DBの切断でロックが外れ、実行が重複した場合に、先に終わった方の状態を上書きしない。
     with Session.begin() as session:
         session.execute(update(Job).where(Job.id == job_id, Job.status == "running").values(**values))
 
@@ -45,10 +68,10 @@ def _start(job_id: str) -> tuple[str, str, int | None] | None:
         job = session.get(Job, job_id, with_for_update=True)
         if job is None or job.status in ("succeeded", "failed"):
             return None
-        if job.attempts < MAX_ATTEMPTS:
-            job.attempts += 1
+        if job.crashes < MAX_CRASHES:
             job.status = "running"
             job.done_rows = 0
+            job.total_rows = None
             return job.file_id, job.encoding, job.column_index
         job.status = "failed"
         job.error = "処理が繰り返し中断されました。1行が長すぎて、メモリが足りない可能性があります"
@@ -57,6 +80,11 @@ def _start(job_id: str) -> tuple[str, str, int | None] | None:
 
 
 def run_job(job_id: str) -> None:
+    with _exclusive(job_id):
+        _run(job_id)
+
+
+def _run(job_id: str) -> None:
     started = _start(job_id)
     if started is None:
         return

@@ -31,6 +31,15 @@ export type Job = {
 
 export type ResultRow = { row: number; tokens: Token[] };
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 async function request(path: string, init?: RequestInit): Promise<Response> {
   let response: Response;
   try {
@@ -41,13 +50,14 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   }
   if (response.ok) return response;
   if (response.status === 413) {
-    throw new Error("サイズが上限を超えています。");
+    throw new ApiError("サイズが上限を超えています。", 413);
   }
   const body = await response.json().catch(() => null);
-  throw new Error(
+  throw new ApiError(
     typeof body?.detail === "string"
       ? `${body.detail}。`
       : `処理できませんでした（エラー ${response.status}）。`,
+    response.status,
   );
 }
 
@@ -99,7 +109,10 @@ export function resultUrl(jobId: string): string {
   return `/v1/jobs/${jobId}/result`;
 }
 
-/** 結果の先頭だけを読み、残りは受信せずに打ち切る。 */
+// 1行が極端に長い結果を、画面のために読み続けないための上限（文字数）。
+const RESULT_HEAD_LENGTH = 4_000_000;
+
+/** 結果の先頭だけを読み、残りは受信せずに打ち切る。長い行があると、limitより少ないことがある。 */
 export async function fetchResultHead(
   jobId: string,
   limit: number,
@@ -109,9 +122,11 @@ export async function fetchResultHead(
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
   const rows: ResultRow[] = [];
   let rest = "";
-  while (rows.length < limit) {
+  let length = 0;
+  while (rows.length < limit && length < RESULT_HEAD_LENGTH) {
     const { done, value } = await reader.read();
     if (done) break;
+    length += value.length;
     const lines = (rest + value).split("\n");
     rest = lines.pop()!;
     for (const line of lines.slice(0, limit - rows.length)) {

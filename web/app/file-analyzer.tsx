@@ -2,6 +2,7 @@
 
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import {
+  ApiError,
   type Encoding,
   type Job,
   type Preview,
@@ -20,6 +21,7 @@ import { ResultTable } from "./token-table";
 const POLL_INTERVAL_MS = 1500;
 const RESULT_ROWS = 100;
 const PREVIEW_CELL_LENGTH = 200;
+const PREVIEW_COLUMNS = 50;
 
 function shorten(text: string): string {
   return text.length > PREVIEW_CELL_LENGTH ? `${text.slice(0, PREVIEW_CELL_LENGTH)}…` : text;
@@ -32,7 +34,7 @@ function PreviewTable({ preview }: { preview: Preview }) {
         {preview.columns.length > 0 && (
           <thead>
             <tr>
-              {preview.columns.map((column, index) => (
+              {preview.columns.slice(0, PREVIEW_COLUMNS).map((column, index) => (
                 <th key={index} scope="col">
                   {shorten(column)}
                 </th>
@@ -43,7 +45,7 @@ function PreviewTable({ preview }: { preview: Preview }) {
         <tbody>
           {preview.rows.map((row, index) => (
             <tr key={index}>
-              {row.map((cell, cellIndex) => (
+              {row.slice(0, PREVIEW_COLUMNS).map((cell, cellIndex) => (
                 <td key={cellIndex}>{shorten(cell)}</td>
               ))}
             </tr>
@@ -64,22 +66,38 @@ function JobProgress({ jobId, onFinish }: { jobId: string; onFinish: () => void 
     let timer: number | undefined;
 
     async function poll() {
+      let next: Job;
       try {
-        const next = await fetchJob(jobId, controller.signal);
-        setJob(next);
-        if (next.status === "succeeded") {
-          setRows(await fetchResultHead(jobId, RESULT_ROWS, controller.signal));
-        }
-        setError(null);
-        if (next.status === "succeeded" || next.status === "failed") {
+        next = await fetchJob(jobId, controller.signal);
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        // ジョブがないなど、待っても直らない誤りでは再試行しない。
+        if (e instanceof ApiError && e.status < 500) {
+          setJob(null);
+          setError(errorMessage(e));
           onFinish();
           return;
         }
-      } catch (e) {
-        if (controller.signal.aborted) return;
         setError(`${errorMessage(e)}再試行しています。`);
+        timer = window.setTimeout(poll, POLL_INTERVAL_MS);
+        return;
       }
-      timer = window.setTimeout(poll, POLL_INTERVAL_MS);
+      setJob(next);
+      setError(null);
+      if (next.status === "queued" || next.status === "running") {
+        timer = window.setTimeout(poll, POLL_INTERVAL_MS);
+        return;
+      }
+      onFinish();
+      if (next.status === "succeeded") {
+        try {
+          setRows(await fetchResultHead(jobId, RESULT_ROWS, controller.signal));
+        } catch (e) {
+          if (!controller.signal.aborted) {
+            setError(`結果を表示できませんでした。${errorMessage(e)}`);
+          }
+        }
+      }
     }
 
     poll();
@@ -100,18 +118,19 @@ function JobProgress({ jobId, onFinish }: { jobId: string; onFinish: () => void 
       )}
       {job?.status === "failed" && <p role="alert">解析に失敗しました。{job.error}</p>}
       {error && <p role="alert">{error}</p>}
-      {job?.status === "succeeded" && rows && (
+      {job?.status === "succeeded" && (
         <>
           <p role="status">
             {job.total_rows}行を解析しました。
-            {job.total_rows! > rows.length && `先頭の${rows.length}行を表示しています。`}
+            {rows && rows.length > 0 && job.total_rows! > rows.length && `先頭の${rows.length}行を表示しています。`}
+            {rows?.length === 0 && job.total_rows! > 0 && "1行が長いため、画面には表示できません。ダウンロードして確認してください。"}
           </p>
           <p>
             <a href={resultUrl(jobId)} download>
               結果をダウンロード（JSONL）
             </a>
           </p>
-          {rows.length > 0 && <ResultTable rows={rows} />}
+          {rows && rows.length > 0 && <ResultTable rows={rows} />}
         </>
       )}
     </>
@@ -173,6 +192,11 @@ export function FileAnalyzer() {
     });
   }
 
+  const firstColumns = new Map<string, number>();
+  preview?.columns.forEach((name, index) => {
+    if (!firstColumns.has(name)) firstColumns.set(name, index);
+  });
+
   return (
     <section>
       <h2>ファイル</h2>
@@ -215,11 +239,16 @@ export function FileAnalyzer() {
                 onChange={(event) => setColumn(event.target.value)}
               >
                 <option value="">選んでください</option>
-                {preview.columns.map((name, index) => (
-                  <option key={index} value={index}>
-                    {shorten(name) || "（名前なし）"}
-                  </option>
-                ))}
+                {preview.columns.map((name, index) => {
+                  // APIは列を名前で受け取るので、同じ名前の2列目以降は選べない。
+                  const duplicated = firstColumns.get(name) !== index;
+                  return (
+                    <option key={index} value={index} disabled={duplicated}>
+                      {shorten(name) || "（名前なし）"}
+                      {duplicated && "（同じ名前の列があるため選べません）"}
+                    </option>
+                  );
+                })}
               </select>
             </>
           )}

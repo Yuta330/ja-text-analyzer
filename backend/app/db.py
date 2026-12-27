@@ -33,7 +33,8 @@ class Job(Base):
     column_index: Mapped[int | None]
     encoding: Mapped[str] = mapped_column(String(8))
     status: Mapped[str] = mapped_column(String(16), index=True)
-    attempts: Mapped[int] = mapped_column(default=0)
+    # このジョブの実行中に、workerの子プロセスが落ちた回数。
+    crashes: Mapped[int] = mapped_column(default=0)
     done_rows: Mapped[int] = mapped_column(default=0)
     total_rows: Mapped[int | None]
     error: Mapped[str | None] = mapped_column(Text)
